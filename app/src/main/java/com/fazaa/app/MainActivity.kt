@@ -1,20 +1,29 @@
 package com.fazaa.app
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.app.*
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Path
+import android.graphics.Rect
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.*
+import android.provider.AlarmClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.*
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.widget.*
 import android.view.Gravity
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.*
+import java.text.SimpleDateFormat
 import java.util.*
 
 private const val SECRET = "يا هدهد"
@@ -37,9 +46,7 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             requestPermissions(perms.toTypedArray(), 1)
             if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
-                val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName"))
-                startActivity(i)
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                 text.text = "فعل إذن الظهور فوق التطبيقات\nوبعدها ارجع واضغط تشغيل مرة ثانية"
                 return@setOnClickListener
             }
@@ -47,15 +54,119 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
             text.text = "فزعة تسمعك الآن\nقول: يا فزعة افتح واتساب"
         }
+        val access = Button(this)
+        access.text = "تفعيل التحكم بالشاشة"
+        access.textSize = 20f
+        access.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         val stop = Button(this)
         stop.text = "إيقاف"
         stop.setOnClickListener {
             stopService(Intent(this, ListenService::class.java))
             text.text = "توقف الاستماع"
         }
-        layout.addView(text); layout.addView(btn); layout.addView(stop)
+        layout.addView(text); layout.addView(btn); layout.addView(access); layout.addView(stop)
         setContentView(layout)
     }
+}
+
+class FazaaAccess : AccessibilityService() {
+    companion object { var instance: FazaaAccess? = null }
+    override fun onServiceConnected() { instance = this }
+    override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
+    override fun onInterrupt() {}
+    override fun onDestroy() { instance = null; super.onDestroy() }
+
+    fun swipe(down: Boolean) {
+        val m = resources.displayMetrics
+        val x = m.widthPixels / 2f
+        val y1 = if (down) m.heightPixels * 0.75f else m.heightPixels * 0.25f
+        val y2 = if (down) m.heightPixels * 0.25f else m.heightPixels * 0.75f
+        val p = Path(); p.moveTo(x, y1); p.lineTo(x, y2)
+        dispatchGesture(GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 350)).build(), null, null)
+    }
+
+    fun tap() {
+        val m = resources.displayMetrics
+        val p = Path(); p.moveTo(m.widthPixels / 2f, m.heightPixels / 2f)
+        dispatchGesture(GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 80)).build(), null, null)
+    }
+
+    private fun clean(s: String) = s.replace("ة", "ه").replace("إ", "ا")
+        .replace("أ", "ا").replace("آ", "ا").lowercase().trim()
+
+    private fun collect(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null) return
+        out.add(node)
+        for (i in 0 until node.childCount) collect(node.getChild(i), out)
+    }
+
+    private fun allNodes(): List<AccessibilityNodeInfo> {
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        collect(rootInActiveWindow, out)
+        return out
+    }
+
+    fun screenTexts(): List<String> {
+        val result = mutableListOf<String>()
+        for (n in allNodes()) {
+            val t = (n.text ?: n.contentDescription)?.toString()?.trim() ?: continue
+            if (t.length > 1 && !result.contains(t)) result.add(t)
+        }
+        return result
+    }
+
+    fun clickText(target: String, longPress: Boolean = false): Boolean {
+        val t = clean(target)
+        if (t.isEmpty()) return false
+        for (n in allNodes()) {
+            val label = clean((n.text ?: n.contentDescription)?.toString() ?: continue)
+            if (label.contains(t) || t.contains(label)) {
+                if (longPress) {
+                    val r = Rect(); n.getBoundsInScreen(r)
+                    val p = Path(); p.moveTo(r.centerX().toFloat(), r.centerY().toFloat())
+                    dispatchGesture(GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(p, 0, 650)).build(), null, null)
+                    return true
+                }
+                var cur: AccessibilityNodeInfo? = n
+                while (cur != null) {
+                    if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                    cur = cur.parent
+                }
+                val r = Rect(); n.getBoundsInScreen(r)
+                if (r.width() > 0) {
+                    val p = Path(); p.moveTo(r.centerX().toFloat(), r.centerY().toFloat())
+                    dispatchGesture(GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(p, 0, 80)).build(), null, null)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    fun typeText(text: String): Boolean {
+        val focus = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        val args = Bundle()
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        return focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    fun focusedAction(action: Int): Boolean {
+        val focus = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        return focus.performAction(action)
+    }
+
+    fun scrollNode(forward: Boolean): Boolean {
+        val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        for (n in allNodes()) if (n.isScrollable && n.performAction(action)) return true
+        return false
+    }
+
+    fun currentPackage(): String? = rootInActiveWindow?.packageName?.toString()
 }
 
 class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListener {
@@ -66,17 +177,16 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
     private var sleeping = false
     private var torchOn = false
     private val handler = Handler(Looper.getMainLooper())
+    private val reminderHandler = Handler(Looper.getMainLooper())
 
     override fun onBind(i: Intent?) = null
 
     override fun onCreate() {
         super.onCreate()
         if (Build.VERSION.SDK_INT >= 26) {
-            val ch = NotificationChannel("fazaa", "فزعة", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
-            val ch2 = NotificationChannel("fazaa_open", "فتح التطبيقات",
-                NotificationManager.IMPORTANCE_HIGH)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(ch2)
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel("fazaa", "فزعة", NotificationManager.IMPORTANCE_LOW))
+            nm.createNotificationChannel(NotificationChannel("fazaa_open", "فتح التطبيقات", NotificationManager.IMPORTANCE_HIGH))
         }
         startForeground(1, notif("فزعة تسمعك... قول يا فزعة"))
         tts = TextToSpeech(this, this)
@@ -86,8 +196,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
     }
 
     private fun notif(msg: String): Notification {
-        val b = if (Build.VERSION.SDK_INT >= 26)
-            Notification.Builder(this, "fazaa") else Notification.Builder(this)
+        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "fazaa") else Notification.Builder(this)
         return b.setContentTitle("فزعة").setContentText(msg)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
     }
@@ -136,19 +245,39 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         update(msg); speaking = true
         try { sr?.cancel() } catch (e: Exception) {}
         tts?.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "fazaa1")
-        handler.postDelayed({ if (speaking) { speaking = false; listen() } }, 6000)
+        handler.postDelayed({ if (speaking) { speaking = false; listen() } }, 9000)
     }
 
     override fun onResults(results: Bundle?) {
         muteBeep(false)
-        val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            ?.firstOrNull() ?: ""
+        val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
         if (heard.isNotBlank()) handle(heard)
         if (!speaking) restart(500)
     }
 
     private fun clean(s: String) = s.replace("ة", "ه").replace("إ", "ا")
         .replace("أ", "ا").replace("آ", "ا").trim()
+
+    private fun normalize(s: String): String {
+        var c = " $s "
+        val map = mapOf(
+            " ولع " to " شغل ", " دوس " to " اضغط ", " كبس " to " اضغط ",
+            " خش " to " افتح ", " ادخل " to " افتح ", " جيب " to " افتح ",
+            " روح الى " to " افتح ", " روح ل " to " افتح ",
+            " سكر " to " اقفل ", " غلق " to " اقفل ",
+            " زود " to " ارفع ", " كبر " to " ارفع ",
+            " قلل " to " اخفض ", " صغر " to " اخفض ",
+            " اللمبه " to " الكشاف ", " لمبه " to " كشاف ",
+            " الجوال " to " الهاتف ", " التلفون " to " الهاتف ",
+            " الاستديو " to " الصور ", " المعرض " to " الصور ",
+            " اقرا لي " to " اقرا ", " وش مكتوب " to " اقرا الشاشه ",
+            " ايش مكتوب " to " اقرا الشاشه ",
+            " نزل تحت " to " انزل ", " اطلع فوق " to " اطلع ",
+            " ارجع ورا " to " ارجع ", " رجعني " to " ارجع "
+        )
+        for ((k, v) in map) c = c.replace(k, v)
+        return c.trim()
+    }
 
     private fun handle(heard: String) {
         val h = clean(heard)
@@ -163,19 +292,17 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         val now = System.currentTimeMillis()
         when {
             h.contains("فزعه") -> {
-                awakeUntil = now + 20000
+                awakeUntil = now + 30000
                 val cmd = h.substringAfter("فزعه").trim()
                 if (cmd.length > 2) reply(cmd) else speak("سم، آمر")
             }
-            now < awakeUntil -> { awakeUntil = now + 20000; reply(h) }
+            now < awakeUntil -> { awakeUntil = now + 30000; reply(h) }
         }
     }
 
     private fun launch(i: Intent, name: String) {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        try {
-            startActivity(i)
-        } catch (e: Exception) {}
+        try { startActivity(i) } catch (e: Exception) {}
         try {
             val pi = PendingIntent.getActivity(this, name.hashCode(), i,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -195,50 +322,232 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         return true
     }
 
-    private fun reply(cmd: String) {
+    private fun openByName(name: String): Boolean {
+        val main = Intent(Intent.ACTION_MAIN); main.addCategory(Intent.CATEGORY_LAUNCHER)
+        for (r in packageManager.queryIntentActivities(main, 0)) {
+            val label = clean(r.loadLabel(packageManager).toString().lowercase())
+            if (label.contains(name) || name.contains(label)) {
+                val i = packageManager.getLaunchIntentForPackage(r.activityInfo.packageName) ?: continue
+                launch(i, r.loadLabel(packageManager).toString())
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun access(action: Int, msg: String) {
+        val a = FazaaAccess.instance
+        if (a == null) speak("فعل التحكم بالشاشة من زر التفعيل في التطبيق")
+        else { a.performGlobalAction(action); speak(msg) }
+    }
+
+    private fun reply(raw: String) {
+        val cmd = normalize(raw)
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val a = FazaaAccess.instance
         when {
-            cmd.contains("واتس") -> if (!openApp("com.whatsapp", "الواتساب"))
-                speak("ما لقيت الواتساب")
-            cmd.contains("يوتيوب") -> if (!openApp("com.google.android.youtube", "اليوتيوب"))
-                speak("ما لقيت اليوتيوب")
+            cmd.contains("اقرا الشاشه") || cmd == "اقرا" -> {
+                if (a == null) speak("فعل التحكم بالشاشة اول")
+                else {
+                    val texts = a.screenTexts().take(15)
+                    speak(if (texts.isEmpty()) "ما شفت كلام في الشاشة" else texts.joinToString("، "))
+                }
+            }
+            cmd.contains("اضغط مطول") || cmd.contains("اضغط طويل") -> {
+                val target = cmd.substringAfter("على").trim()
+                if (a == null) speak("فعل التحكم بالشاشة اول")
+                else if (a.clickText(target, true)) speak("تم، ضغطت مطول على $target")
+                else speak("ما لقيت $target في الشاشة")
+            }
+            cmd.contains("اضغط على") || cmd.contains("اختر") -> {
+                val target = cmd.substringAfter("على").substringAfter("اختر").trim()
+                if (a == null) speak("فعل التحكم بالشاشة اول")
+                else if (a.clickText(target)) speak("تم، ضغطت على $target")
+                else speak("ما لقيت $target في الشاشة، قول اقرا الشاشة")
+            }
+            cmd.startsWith("اكتب") -> {
+                val text = cmd.substringAfter("اكتب").trim()
+                if (a == null) speak("فعل التحكم بالشاشة اول")
+                else if (a.typeText(text)) speak("تم، كتبت")
+                else speak("اضغط على خانة الكتابة اول، وبعدها قول اكتب")
+            }
+            cmd.contains("امسح النص") || cmd.contains("امسح الكلام") -> {
+                if (a != null && a.typeText("")) speak("تم، مسحت") else speak("ما قدرت امسح")
+            }
+            cmd.contains("الصق") -> {
+                if (a != null && a.focusedAction(AccessibilityNodeInfo.ACTION_PASTE)) speak("تم، لصقت")
+                else speak("ما قدرت الصق")
+            }
+            cmd.contains("انسخ") -> {
+                if (a != null && a.focusedAction(AccessibilityNodeInfo.ACTION_COPY)) speak("تم، نسخت")
+                else speak("حدد الكلام اول")
+            }
+            cmd.contains("اعدادات التطبيق") || cmd.contains("معلومات التطبيق") -> {
+                val pkg = a?.currentPackage()
+                if (pkg == null) speak("فعل التحكم بالشاشة اول")
+                else launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")), "إعدادات التطبيق")
+            }
+            cmd.contains("ارجع") || cmd.contains("رجوع") ->
+                access(AccessibilityService.GLOBAL_ACTION_BACK, "تم، رجعت")
+            cmd.contains("انزل") || cmd.contains("مرر لتحت") -> {
+                if (a == null) speak("فعل التحكم بالشاشة اول")
+                else { if (!a.scrollNode(true)) a.swipe(true); speak("تم") }
+            }
+            cmd.contains("اطلع") || cmd.contains("مرر لفوق") -> {
+                if (a == null) speak("فعل التحكم بالشاشة اول")
+                else { if (!a.scrollNode(false)) a.swipe(false); speak("تم") }
+            }
+            cmd.contains("اضغط") || cmd.contains("انقر") -> {
+                if (a == null) speak("فعل التحكم بالشاشة اول") else { a.tap(); speak("تم، ضغطت") }
+            }
+            cmd.contains("اشعارات") ->
+                access(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, "تم، فتحت الإشعارات")
+            cmd.contains("اعدادات سريعه") || cmd.contains("الستاره") ->
+                access(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, "تم")
+            cmd.contains("تقسيم") || cmd.contains("شاشتين") ->
+                access(AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN, "تم، قسمت الشاشة")
+            cmd.contains("التطبيقات المفتوحه") || cmd.contains("الاخيره") || cmd.contains("المفتوحه") ->
+                access(AccessibilityService.GLOBAL_ACTION_RECENTS, "تم")
+            cmd.contains("اقفل الشاشه") || cmd.contains("قفل الشاشه") || cmd.contains("طفي الشاشه") ->
+                if (Build.VERSION.SDK_INT >= 28)
+                    access(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN, "تم، قفلت الشاشة")
+                else speak("جوالك ما يدعم قفل الشاشة كذا")
+            cmd.contains("لقطه") || cmd.contains("سكرين") || cmd.contains("صور الشاشه") ->
+                if (Build.VERSION.SDK_INT >= 28)
+                    access(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, "تم، اخذت لقطة")
+                else speak("جوالك ما يدعم اللقطة كذا")
+            cmd.contains("اعدادات البطاريه") ->
+                launch(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), "إعدادات البطارية")
+            cmd.contains("اعدادات الشاشه") ->
+                launch(Intent(Settings.ACTION_DISPLAY_SETTINGS), "إعدادات الشاشة")
+            cmd.contains("اعدادات الصوت") ->
+                launch(Intent(Settings.ACTION_SOUND_SETTINGS), "إعدادات الصوت")
+            cmd.contains("اعدادات التطبيقات") || cmd.contains("كل التطبيقات") ->
+                launch(Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS), "التطبيقات")
+            cmd.contains("الموقع") && cmd.contains("اعدادات") ->
+                launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), "إعدادات الموقع")
+            cmd.contains("الخصوصيه") && cmd.contains("اعدادات") ->
+                launch(Intent(Settings.ACTION_PRIVACY_SETTINGS), "الخصوصية")
+            cmd.contains("التخزين") || cmd.contains("المساحه") ->
+                launch(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS), "التخزين")
+            cmd.contains("بيانات الجوال") || cmd.contains("الشبكه") ->
+                launch(Intent(Settings.ACTION_DATA_ROAMING_SETTINGS), "الشبكة")
+            cmd.contains("بطاريه") || cmd.contains("الشحن") -> {
+                val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val level = i?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                val scale = i?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                speak("البطارية ${level * 100 / scale} بالمئة")
+            }
+            cmd.contains("التاريخ") || cmd.contains("اليوم") ->
+                speak(SimpleDateFormat("EEEE، d MMMM yyyy", Locale("ar")).format(Date()))
+            cmd.contains("الوقت") || cmd.contains("الساعه") && !cmd.contains("افتح") -> {
+                val c = Calendar.getInstance()
+                val h = if (c.get(Calendar.HOUR) == 0) 12 else c.get(Calendar.HOUR)
+                speak("الساعة $h و ${c.get(Calendar.MINUTE)} دقيقة")
+            }
+            cmd.contains("ذكرني") -> {
+                val mins = cmd.filter { it.isDigit() }.toLongOrNull() ?: 1L
+                reminderHandler.postDelayed({ speak("تذكير، مرت $mins دقيقة") }, mins * 60000)
+                speak("تمام، بذكرك بعد $mins دقيقة")
+            }
+            cmd.contains("شارك") -> {
+                val text = cmd.substringAfter("شارك").trim()
+                val i = Intent(Intent.ACTION_SEND); i.type = "text/plain"
+                i.putExtra(Intent.EXTRA_TEXT, text)
+                launch(Intent.createChooser(i, "شارك"), "المشاركة")
+            }
+            cmd.contains("ابحث") || cmd.contains("دور على") || cmd.contains("دور عن") -> {
+                val q = cmd.substringAfter("عن").substringAfter("على").trim()
+                if (cmd.contains("يوتيوب"))
+                    launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q))), "بحث اليوتيوب")
+                else
+                    launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))), "البحث")
+            }
+            cmd.contains("واتس") -> if (!openApp("com.whatsapp", "الواتساب")) speak("ما لقيت الواتساب")
+            cmd.contains("تلجرام") || cmd.contains("تيليجرام") -> if (!openApp("org.telegram.messenger", "التلجرام")) speak("ما لقيت التلجرام")
+            cmd.contains("يوتيوب") -> if (!openApp("com.google.android.youtube", "اليوتيوب")) speak("ما لقيت اليوتيوب")
+            cmd.contains("فيس") -> if (!openApp("com.facebook.katana", "الفيسبوك")) speak("ما لقيت الفيسبوك")
+            cmd.contains("انستا") -> if (!openApp("com.instagram.android", "الانستقرام")) speak("ما لقيت الانستقرام")
+            cmd.contains("تيك") -> if (!openApp("com.zhiliaoapp.musically", "التيك توك")) speak("ما لقيت التيك توك")
+            cmd.contains("سناب") -> if (!openApp("com.snapchat.android", "السناب")) speak("ما لقيت السناب")
+            cmd.contains("كروم") || cmd.contains("متصفح") -> if (!openApp("com.android.chrome", "الكروم")) speak("ما لقيت الكروم")
+            cmd.contains("خرائط") ->
+                launch(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0")), "الخرائط")
+            cmd.contains("متجر") || cmd.contains("بلاي") ->
+                launch(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.whatsapp")), "المتجر")
+            cmd.contains("حاسبه") -> {
+                val i = Intent(Intent.ACTION_MAIN); i.addCategory(Intent.CATEGORY_APP_CALCULATOR)
+                launch(i, "الحاسبة")
+            }
+            cmd.contains("منبه") ->
+                launch(Intent(AlarmClock.ACTION_SHOW_ALARMS), "المنبه")
+            cmd.contains("اتصال") || cmd.contains("اتصل") || cmd.contains("الهاتف") ->
+                launch(Intent(Intent.ACTION_DIAL), "الهاتف")
             cmd.contains("كاميرا") || cmd.contains("الكاميره") ->
                 launch(Intent(MediaStore.ACTION_IMAGE_CAPTURE), "الكاميرا")
-            cmd.contains("ملفات") || cmd.contains("الملفات") -> {
+            cmd.contains("ملفات") -> {
                 val i = Intent(Intent.ACTION_GET_CONTENT); i.type = "*/*"
                 launch(i, "الملفات")
             }
-            cmd.contains("صور") || cmd.contains("الصور") || cmd.contains("الاستديو") -> {
+            cmd.contains("صور") -> {
                 val i = Intent(Intent.ACTION_VIEW); i.type = "image/*"
                 launch(i, "الصور")
             }
-            cmd.contains("اعدادات") || cmd.contains("الاعدادات") ->
+            cmd.contains("واي فاي") || cmd.contains("الوايفاي") ->
+                launch(Intent(Settings.ACTION_WIFI_SETTINGS), "الواي فاي")
+            cmd.contains("بلوتوث") ->
+                launch(Intent(Settings.ACTION_BLUETOOTH_SETTINGS), "البلوتوث")
+            cmd.contains("اعدادات") ->
                 launch(Intent(Settings.ACTION_SETTINGS), "الإعدادات")
             cmd.contains("الرئيسيه") || cmd.contains("اخرج") -> {
                 val i = Intent(Intent.ACTION_MAIN); i.addCategory(Intent.CATEGORY_HOME)
                 launch(i, "الرئيسية")
             }
+            cmd.contains("اعلى صوت") || cmd.contains("اقصى صوت") || cmd.contains("الصوت كامل") -> {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), AudioManager.FLAG_SHOW_UI)
+                speak("تم، الصوت على الاخر")
+            }
+            cmd.contains("كتم") || cmd.contains("اسكت الصوت") -> {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI)
+                speak("تم، كتمت الصوت")
+            }
             cmd.contains("ارفع الصوت") || cmd.contains("علي الصوت") -> {
-                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
                 speak("تم، رفعت الصوت")
             }
             cmd.contains("اخفض الصوت") || cmd.contains("نقص الصوت") || cmd.contains("وطي الصوت") -> {
-                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
                 speak("تم، خفضت الصوت")
+            }
+            cmd.contains("صامت") -> { am.ringerMode = AudioManager.RINGER_MODE_SILENT; speak("تم، صامت") }
+            cmd.contains("اهتزاز") -> { am.ringerMode = AudioManager.RINGER_MODE_VIBRATE; speak("تم، اهتزاز") }
+            cmd.contains("ارفع الاضاءه") || cmd.contains("اخفض الاضاءه") || cmd.contains("نقص الاضاءه") -> {
+                if (Settings.System.canWrite(this)) {
+                    val cur = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                    val next = if (cmd.contains("ارفع")) (cur + 60).coerceAtMost(255) else (cur - 60).coerceAtLeast(10)
+                    Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                    Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, next)
+                    speak("تم، عدلت الإضاءة")
+                } else {
+                    launch(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")), "إذن الإضاءة")
+                }
             }
             cmd.contains("كشاف") || cmd.contains("فلاش") -> {
                 try {
                     val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-                    torchOn = !torchOn
+                    torchOn = when {
+                        cmd.contains("شغل") || cmd.contains("افتح") -> true
+                        cmd.contains("طفي") || cmd.contains("اقفل") -> false
+                        else -> !torchOn
+                    }
                     cm.setTorchMode(cm.cameraIdList[0], torchOn)
                     speak(if (torchOn) "تم، شغلت الكشاف" else "تم، طفيت الكشاف")
                 } catch (e: Exception) { speak("ما قدرت اشغل الكشاف") }
             }
-            cmd.contains("ارجع") || cmd.contains("رجوع") || cmd.contains("انزل") || cmd.contains("اطلع") ->
-                speak("ذا الأمر يحتاج إمكانية الوصول، بنفعله في الخطوة الجاية")
+            cmd.contains("افتح") -> {
+                val name = cmd.substringAfter("افتح").trim()
+                if (name.isEmpty() || !openByName(name)) speak("ما لقيت تطبيق اسمه $name")
+            }
             cmd.contains("كيف حالك") || cmd.contains("كيفك") || cmd.contains("اخبارك") ->
                 speak("الحمد لله بخير، انت كيف حالك")
             cmd.contains("صباح") -> speak("صباح النور والسرور")
@@ -246,14 +555,10 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
             cmd.contains("شكرا") -> speak("العفو، تحت أمرك")
             cmd.contains("السلام") || cmd.contains("سلام") -> speak("وعليكم السلام، هلا فيك")
             cmd.contains("هلا") || cmd.contains("مرحبا") -> speak("هلا وغلا، سم آمر")
-            cmd.contains("الوقت") || cmd.contains("الساعه") -> {
-                val c = Calendar.getInstance()
-                speak("الساعة ${c.get(Calendar.HOUR)} و ${c.get(Calendar.MINUTE)} دقيقة")
-            }
             cmd.contains("اسمك") -> speak("أنا فزعة، تحت أمرك")
             cmd.contains("من انت") -> speak("أنا فزعة، مساعدك الصوتي")
             cmd.contains("ايش تقدر") || cmd.contains("وش تقدر") ->
-                speak("اقدر افتح واتساب ويوتيوب وكاميرا وملفات وصور وإعدادات، وارفع الصوت واشغل الكشاف")
+                speak("اقدر افتح اي تطبيق، اقرا الشاشة، اضغط على اي كلمة فيها، اكتب لك، ارجع وانزل، افتح الإشعارات، اقسم الشاشة، اخذ لقطة، واقول البطارية والوقت")
             cmd.contains("نكت") -> speak("مرة واحد اشترى نظارة شمسية، صار يشوف الدنيا سودا وهو مبسوط")
             cmd.contains("تعبان") -> speak("سلامتك، ارتاح شوية وأنا جنبك")
             cmd.contains("جوعان") -> speak("بالعافية مقدما، ايش ناوي تاكل")
