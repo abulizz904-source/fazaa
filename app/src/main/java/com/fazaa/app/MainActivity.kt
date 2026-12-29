@@ -370,7 +370,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
     override fun onResults(results: Bundle?) {
         val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
         val heard = list?.firstOrNull() ?: ""
-        if (heard.isNotBlank()) handle(heard, list ?: arrayListOf())
+        if (heard.isNotBlank()) { update("سمعت: $heard"); handle(heard, list ?: arrayListOf()) }
         if (!speaking) restart(400)
     }
 
@@ -894,7 +894,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         }
     }
 
-    override fun onError(error: Int) { if (!speaking) restart(700) }
+    override fun onError(error: Int) { update("خطأ مايك: $error"); if (!speaking) restart(700) }
     override fun onReadyForSpeech(p: Bundle?) {}
     override fun onBeginningOfSpeech() {}
     override fun onRmsChanged(v: Float) {}
