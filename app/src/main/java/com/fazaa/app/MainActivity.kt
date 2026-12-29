@@ -297,7 +297,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         muteBeep(true)
         tts = TextToSpeech(this, this)
         sr = if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this))
-            SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            SpeechRecognizer.createSpeechRecognizer(this)
         else SpeechRecognizer.createSpeechRecognizer(this)
         sr?.setRecognitionListener(this)
         handler.postDelayed({ listen() }, 800)
