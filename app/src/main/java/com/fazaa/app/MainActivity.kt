@@ -447,7 +447,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                     "speak يعني جاوب بس في reply. لو مو متأكد اختر speak واسأل."
                 val body = JSONObject().put("contents", JSONArray().put(
                     JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("x-goog-api-key", key)
