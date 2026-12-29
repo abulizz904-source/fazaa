@@ -25,8 +25,14 @@ import android.view.Gravity
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlin.concurrent.thread
 
 private const val SECRET = "يا هدهد"
 
@@ -36,10 +42,26 @@ class MainActivity : Activity() {
         val layout = LinearLayout(this)
         layout.orientation = LinearLayout.VERTICAL
         layout.gravity = Gravity.CENTER
+        layout.setPadding(40, 40, 40, 40)
         val text = TextView(this)
         text.text = "فزعة\nاضغط تشغيل، وبعدها قول: يا فزعة افتح واتساب\nأو: كيو افتح واتساب"
         text.textSize = 24f
         text.gravity = Gravity.CENTER
+        val keyBox = EditText(this)
+        keyBox.hint = "الصق مفتاح Gemini هنا"
+        keyBox.textSize = 16f
+        val prefs = getSharedPreferences("fazaa", MODE_PRIVATE)
+        if ((prefs.getString("gemini_key", "") ?: "").isNotEmpty())
+            keyBox.hint = "المفتاح محفوظ، الصق جديد لو تشتي تغيره"
+        val saveKey = Button(this)
+        saveKey.text = "حفظ المفتاح"
+        saveKey.setOnClickListener {
+            val k = keyBox.text.toString().trim()
+            if (k.isEmpty()) { text.text = "الصق المفتاح في المربع اول"; return@setOnClickListener }
+            prefs.edit().putString("gemini_key", k).apply()
+            keyBox.setText("")
+            text.text = "تم، حفظت المفتاح في جوالك\nالحين اضغط تشغيل الاستماع"
+        }
         val btn = Button(this)
         btn.text = "تشغيل الاستماع"
         btn.textSize = 22f
@@ -67,7 +89,8 @@ class MainActivity : Activity() {
             stopService(Intent(this, ListenService::class.java))
             text.text = "توقف الاستماع"
         }
-        layout.addView(text); layout.addView(btn); layout.addView(access); layout.addView(stop)
+        layout.addView(text); layout.addView(keyBox); layout.addView(saveKey)
+        layout.addView(btn); layout.addView(access); layout.addView(stop)
         setContentView(layout)
     }
 }
@@ -157,7 +180,6 @@ class FazaaAccess : AccessibilityService() {
                     label.startsWith(tg) -> 1
                     label.contains(tg) -> 2
                     tg.split(" ").filter { it.length > 1 }.all { label.contains(it) } -> 3
-                    tg.split(" ").any { it.length > 2 && label.contains(it) } -> 4
                     else -> 99
                 }
                 if (s < score) score = s
@@ -225,6 +247,9 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
     private val reminderHandler = Handler(Looper.getMainLooper())
 
     override fun onBind(i: Intent?) = null
+
+    private fun geminiKey(): String =
+        getSharedPreferences("fazaa", MODE_PRIVATE).getString("gemini_key", "") ?: ""
 
     override fun onCreate() {
         super.onCreate()
@@ -353,7 +378,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED)
             return null
         var best: Pair<String, String>? = null
-        var bestScore = 0.55
+        var bestScore = 0.7
         try {
             val cur = contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
@@ -385,7 +410,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
     private fun genericAct(cmd: String) {
         var t = " ${digitsFromWords(cmd)} "
         for (w in listOf(" لو سمحت ", " بسرعه ", " الحين ", " الان ", " يلا ", " طيب ",
-            " اريد ", " اشتي ", " ابغى ", " عايز ", " ممكن ", " لي ", " ليه ",
+            " اريد ", " اشتي ", " ابغى ", " عايز ", " ممكن ", " لي ",
             " اضغط على ", " اضغط ", " افتح ", " شغل ", " اختر ", " كلمه ", " اسم ",
             " في الشاشه ", " بالشاشه ", " على ", " الى ", " في "))
             t = t.replace(w, " ")
@@ -394,13 +419,71 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         val a = FazaaAccess.instance
         if (a != null && a.clickText(target)) { speak("تم، ضغطت على $target"); return }
         if (openByName(target)) return
-        if (callContact(target)) return
-        for (word in target.split(" ").filter { it.length > 2 }) {
-            if (a != null && a.clickText(word)) { speak("تم، ضغطت على $word"); return }
-            if (openByName(word)) return
+        if (geminiKey().isEmpty()) {
+            if (callContact(target)) return
+            speak("ما عرفت $target، الصق مفتاح Gemini في التطبيق عشان افهمها")
+            return
         }
-        launch(Intent(Intent.ACTION_VIEW,
-            Uri.parse("https://www.google.com/search?q=" + Uri.encode(target))), "البحث عن $target")
+        geminiAct(cmd)
+    }
+
+    private fun geminiAct(cmd: String) {
+        speaking = true
+        try { sr?.cancel() } catch (e: Exception) {}
+        update("افكر...")
+        val key = geminiKey()
+        val screen = FazaaAccess.instance?.screenTexts()?.take(30)
+            ?.map { it.replace(Regex("[0-9]{7,}"), "") } ?: emptyList()
+        thread {
+            var answer: JSONObject? = null
+            try {
+                val prompt = "انت مساعد صوتي عربي يتحكم بجوال. كلام المستخدم: \"$cmd\". " +
+                    "كلمات الشاشة الحالية: ${screen.joinToString(" | ")}. " +
+                    "قرر فعل واحد فقط ورد JSON فقط بدون شرح: " +
+                    "{\"action\":\"click|open|call|type|back|scroll_down|scroll_up|home|notifications|search|speak\",\"target\":\"الهدف\",\"reply\":\"رد قصير بالعربي\"}. " +
+                    "click يعني اضغط كلمة من كلمات الشاشة بالضبط. open يعني افتح تطبيق باسمه. " +
+                    "call يعني اتصل باسم. type يعني اكتب النص في target. search يعني ابحث في جوجل. " +
+                    "speak يعني جاوب بس في reply. لو مو متأكد اختر speak واسأل."
+                val body = JSONObject().put("contents", JSONArray().put(
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$key")
+                val conn = url.openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.connectTimeout = 15000
+                conn.readTimeout = 20000
+                conn.doOutput = true
+                OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+                val text = conn.inputStream.bufferedReader().readText()
+                val raw = JSONObject(text).getJSONArray("candidates").getJSONObject(0)
+                    .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+                val jsonText = raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)
+                answer = JSONObject(jsonText)
+            } catch (e: Exception) { answer = null }
+            handler.post {
+                speaking = false
+                val ans = answer
+                if (ans == null) { speak("ما قدرت اوصل للذكاء، تأكد من النت والمفتاح"); return@post }
+                val action = ans.optString("action", "speak")
+                val target = ans.optString("target", "")
+                val replyText = ans.optString("reply", "تم")
+                val a = FazaaAccess.instance
+                when (action) {
+                    "click" -> if (a != null && a.clickText(target)) speak(replyText) else speak("ما لقيت $target في الشاشة")
+                    "open" -> if (!openByName(clean(target))) speak("ما لقيت تطبيق $target")
+                    "call" -> if (!callContact(clean(target))) speak("ما لقيت $target في جهات الاتصال")
+                    "type" -> if (a != null && a.typeText(target)) speak(replyText) else speak("اضغط خانة الكتابة اول")
+                    "back" -> access(AccessibilityService.GLOBAL_ACTION_BACK, replyText)
+                    "scroll_down" -> { if (a != null && !a.scrollNode(true)) a.swipe(true); speak(replyText) }
+                    "scroll_up" -> { if (a != null && !a.scrollNode(false)) a.swipe(false); speak(replyText) }
+                    "home" -> launch(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), "الرئيسية")
+                    "notifications" -> access(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, replyText)
+                    "search" -> launch(Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://www.google.com/search?q=" + Uri.encode(target))), "البحث")
+                    else -> speak(replyText)
+                }
+            }
+        }
     }
 
     private fun handle(heard: String) {
@@ -455,7 +538,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         val main = Intent(Intent.ACTION_MAIN); main.addCategory(Intent.CATEGORY_LAUNCHER)
         var bestPkg: String? = null
         var bestLabel = ""
-        var bestScore = 0.55
+        var bestScore = 0.7
         for (r in packageManager.queryIntentActivities(main, 0)) {
             val label = r.loadLabel(packageManager).toString()
             val score = similar(clean(label.lowercase()), name)
@@ -615,7 +698,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                 when {
                     name.any { it.isLetter() } && callContact(name) -> {}
                     num.length >= 7 -> launch(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$num")), "الهاتف")
-                    name.isNotEmpty() -> speak("ما لقيت $name في جهات الاتصال، تأكد انك سمحت بجهات الاتصال")
+                    name.isNotEmpty() -> genericAct(cmd)
                     else -> launch(Intent(Intent.ACTION_DIAL), "الهاتف")
                 }
             }
