@@ -296,9 +296,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         startForeground(1, notif("كيو يسمعك... قول كيو"))
         muteBeep(true)
         tts = TextToSpeech(this, this)
-        sr = if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this))
-            SpeechRecognizer.createSpeechRecognizer(this)
-        else SpeechRecognizer.createSpeechRecognizer(this)
+        sr = SpeechRecognizer.createSpeechRecognizer(this)
         sr?.setRecognitionListener(this)
         handler.postDelayed({ listen() }, 800)
     }
@@ -317,21 +315,25 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val dir = if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0)
             am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, dir, 0)
-            if (!mute) {
-                am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, dir, 0)
-                am.adjustStreamVolume(AudioManager.STREAM_RING, dir, 0)
-            }
+            am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, dir, 0)
+            am.adjustStreamVolume(AudioManager.STREAM_ALARM, dir, 0)
+            if (!mute) am.adjustStreamVolume(AudioManager.STREAM_RING, dir, 0)
         } catch (e: Exception) {}
     }
 
     private fun listen() {
         if (speaking) return
+        muteBeep(true)
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
         i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L)
         i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         try { sr?.startListening(i) } catch (e: Exception) { restart(1000) }
     }
@@ -361,7 +363,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
     }
 
     private fun speak(msg: String) {
-        update(msg); speaking = true
+        update(msg); speaking = true; muteBeep(false)
         try { sr?.cancel() } catch (e: Exception) {}
         tts?.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "q1")
         handler.postDelayed({ if (speaking) { speaking = false; listen() } }, 12000)
