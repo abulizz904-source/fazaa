@@ -330,7 +330,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
         i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-        i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, faise)
+        i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L)
