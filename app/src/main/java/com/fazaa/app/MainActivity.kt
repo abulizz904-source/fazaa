@@ -7,6 +7,7 @@ import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Path
 import android.graphics.Rect
 import android.hardware.camera2.CameraManager
@@ -14,6 +15,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.*
 import android.provider.AlarmClock
+import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.*
@@ -42,7 +44,8 @@ class MainActivity : Activity() {
         btn.text = "تشغيل الاستماع"
         btn.textSize = 22f
         btn.setOnClickListener {
-            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             requestPermissions(perms.toTypedArray(), 1)
             if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
@@ -109,40 +112,82 @@ class FazaaAccess : AccessibilityService() {
     }
 
     fun screenTexts(): List<String> {
-        val result = mutableListOf<String>()
+        val junk = listOf("بطاريه", "البطاريه", "انترنت", "الانترنت", "اشاره", "مستوى",
+            "اعدادات النظام", "واي فاي", "بلوتوث", "وضع الطيران", "كشاف", "تدوير",
+            "عدم الازعاج", "بيانات الجوال", "نقطه الاتصال", "توفير البطاريه")
+        val found = mutableListOf<Pair<Int, String>>()
         for (n in allNodes()) {
+            if (!n.isVisibleToUser) continue
             val t = (n.text ?: n.contentDescription)?.toString()?.trim() ?: continue
-            if (t.length > 1 && !result.contains(t)) result.add(t)
+            if (t.length < 2 || t.length > 80) continue
+            val c = clean(t)
+            if (junk.any { c.contains(it) }) continue
+            if (c.matches(Regex("[0-9:٪% ]+"))) continue
+            val r = Rect(); n.getBoundsInScreen(r)
+            if (r.top < 100 || r.width() <= 0) continue
+            if (found.none { it.second == t }) found.add(r.top to t)
         }
-        return result
+        return found.sortedBy { it.first }.map { it.second }
     }
 
     fun clickText(target: String, longPress: Boolean = false): Boolean {
         val t = clean(target)
         if (t.isEmpty()) return false
+        val targets = mutableListOf(t)
+        when (t) {
+            "السجلات", "سجلات" -> { targets.add("الاخيره"); targets.add("المكالمات"); targets.add("سجل المكالمات") }
+            "جهات الاتصال", "الاسماء" -> { targets.add("جهات الاتصال"); targets.add("الاسماء") }
+            "لوحه الاتصال", "الارقام" -> { targets.add("لوحه المفاتيح"); targets.add("الاتصال") }
+        }
+        if (t.length == 1 && t[0].isDigit()) {
+            val arabicDigits = "٠١٢٣٤٥٦٧٨٩"
+            targets.add(arabicDigits[t[0] - '0'].toString())
+        }
+        var best: AccessibilityNodeInfo? = null
+        var bestScore = 99
+        var bestArea = Int.MAX_VALUE
         for (n in allNodes()) {
+            if (!n.isVisibleToUser) continue
             val label = clean((n.text ?: n.contentDescription)?.toString() ?: continue)
-            if (label.contains(t) || t.contains(label)) {
-                if (longPress) {
-                    val r = Rect(); n.getBoundsInScreen(r)
-                    val p = Path(); p.moveTo(r.centerX().toFloat(), r.centerY().toFloat())
-                    dispatchGesture(GestureDescription.Builder()
-                        .addStroke(GestureDescription.StrokeDescription(p, 0, 650)).build(), null, null)
-                    return true
+            if (label.isEmpty()) continue
+            var score = 99
+            for (tg in targets) {
+                val s = when {
+                    label == tg -> 0
+                    label.startsWith(tg) -> 1
+                    label.contains(tg) -> 2
+                    tg.split(" ").filter { it.length > 1 }.all { label.contains(it) } -> 3
+                    tg.split(" ").any { it.length > 2 && label.contains(it) } -> 4
+                    else -> 99
                 }
-                var cur: AccessibilityNodeInfo? = n
-                while (cur != null) {
-                    if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                    cur = cur.parent
-                }
-                val r = Rect(); n.getBoundsInScreen(r)
-                if (r.width() > 0) {
-                    val p = Path(); p.moveTo(r.centerX().toFloat(), r.centerY().toFloat())
-                    dispatchGesture(GestureDescription.Builder()
-                        .addStroke(GestureDescription.StrokeDescription(p, 0, 80)).build(), null, null)
-                    return true
-                }
+                if (s < score) score = s
             }
+            if (score == 99) continue
+            val r = Rect(); n.getBoundsInScreen(r)
+            val area = if (r.width() > 0) r.width() * r.height() else Int.MAX_VALUE
+            if (score < bestScore || (score == bestScore && area < bestArea)) {
+                best = n; bestScore = score; bestArea = area
+            }
+        }
+        val n = best ?: return false
+        val r = Rect(); n.getBoundsInScreen(r)
+        if (longPress) {
+            if (r.width() <= 0) return false
+            val p = Path(); p.moveTo(r.centerX().toFloat(), r.centerY().toFloat())
+            dispatchGesture(GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(p, 0, 650)).build(), null, null)
+            return true
+        }
+        var cur: AccessibilityNodeInfo? = n
+        while (cur != null) {
+            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            cur = cur.parent
+        }
+        if (r.width() > 0) {
+            val p = Path(); p.moveTo(r.centerX().toFloat(), r.centerY().toFloat())
+            dispatchGesture(GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(p, 0, 80)).build(), null, null)
+            return true
         }
         return false
     }
@@ -260,6 +305,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         var c = " $s "
         val map = mapOf(
             " ولع " to " شغل ", " دوس " to " اضغط ", " كبس " to " اضغط ",
+            " دق على " to " اضغط على ", " دق " to " اضغط ",
             " خش " to " افتح ", " ادخل " to " افتح ", " جيب " to " افتح ",
             " روح الى " to " افتح ", " روح ل " to " افتح ",
             " سكر " to " اقفل ", " غلق " to " اقفل ",
@@ -275,6 +321,86 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         )
         for ((k, v) in map) c = c.replace(k, v)
         return c.trim()
+    }
+
+    private fun digitsFromWords(s: String): String {
+        val nums = mapOf("صفر" to "0", "واحد" to "1", "اثنين" to "2", "اثنان" to "2",
+            "ثلاثه" to "3", "اربعه" to "4", "خمسه" to "5", "سته" to "6",
+            "سبعه" to "7", "ثمانيه" to "8", "تسعه" to "9")
+        var t = s
+        for ((w, d) in nums) t = t.replace(w, d)
+        return t
+    }
+
+    private fun screenTarget(cmd: String): String {
+        var t = " ${digitsFromWords(cmd)} "
+        for (w in listOf(" اضغط مطول على ", " اضغط طويل على ", " اضغط على ", " اضغط ",
+            " افتح ", " اختر ", " كلمه ", " اسم ", " الرقم ", " رقم ",
+            " في الشاشه ", " بالشاشه ", " على "))
+            t = t.replace(w, " ")
+        return t.trim()
+    }
+
+    private fun similar(a: String, b: String): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        if (a == b) return 1.0
+        if (a.contains(b) || b.contains(a)) return 0.85
+        val common = a.toSet().intersect(b.toSet()).size
+        return common.toDouble() / maxOf(a.toSet().size, b.toSet().size)
+    }
+
+    private fun findContact(name: String): Pair<String, String>? {
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED)
+            return null
+        var best: Pair<String, String>? = null
+        var bestScore = 0.55
+        try {
+            val cur = contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER),
+                null, null, null) ?: return null
+            cur.use {
+                while (it.moveToNext()) {
+                    val n = it.getString(0) ?: continue
+                    val score = similar(clean(n), name)
+                    if (score > bestScore) { bestScore = score; best = n to (it.getString(1) ?: "") }
+                }
+            }
+        } catch (e: Exception) {}
+        return best
+    }
+
+    private fun callContact(name: String): Boolean {
+        val found = findContact(name) ?: return false
+        val canCall = checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        val i = Intent(if (canCall) Intent.ACTION_CALL else Intent.ACTION_DIAL,
+            Uri.parse("tel:${found.second}"))
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try { startActivity(i) } catch (e: Exception) { return false }
+        speak("تم، اتصلت على ${found.first}")
+        return true
+    }
+
+    private fun genericAct(cmd: String) {
+        var t = " ${digitsFromWords(cmd)} "
+        for (w in listOf(" لو سمحت ", " بسرعه ", " الحين ", " الان ", " يلا ", " طيب ",
+            " اريد ", " اشتي ", " ابغى ", " عايز ", " ممكن ", " لي ", " ليه ",
+            " اضغط على ", " اضغط ", " افتح ", " شغل ", " اختر ", " كلمه ", " اسم ",
+            " في الشاشه ", " بالشاشه ", " على ", " الى ", " في "))
+            t = t.replace(w, " ")
+        val target = t.trim().replace(Regex(" +"), " ")
+        if (target.isEmpty()) { speak("سم، ايش اشتي اسوي"); return }
+        val a = FazaaAccess.instance
+        if (a != null && a.clickText(target)) { speak("تم، ضغطت على $target"); return }
+        if (openByName(target)) return
+        if (callContact(target)) return
+        for (word in target.split(" ").filter { it.length > 2 }) {
+            if (a != null && a.clickText(word)) { speak("تم، ضغطت على $word"); return }
+            if (openByName(word)) return
+        }
+        launch(Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://www.google.com/search?q=" + Uri.encode(target))), "البحث عن $target")
     }
 
     private fun handle(heard: String) {
@@ -327,15 +453,20 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
 
     private fun openByName(name: String): Boolean {
         val main = Intent(Intent.ACTION_MAIN); main.addCategory(Intent.CATEGORY_LAUNCHER)
+        var bestPkg: String? = null
+        var bestLabel = ""
+        var bestScore = 0.55
         for (r in packageManager.queryIntentActivities(main, 0)) {
-            val label = clean(r.loadLabel(packageManager).toString().lowercase())
-            if (label.contains(name) || name.contains(label)) {
-                val i = packageManager.getLaunchIntentForPackage(r.activityInfo.packageName) ?: continue
-                launch(i, r.loadLabel(packageManager).toString())
-                return true
+            val label = r.loadLabel(packageManager).toString()
+            val score = similar(clean(label.lowercase()), name)
+            if (score > bestScore) {
+                bestScore = score; bestLabel = label; bestPkg = r.activityInfo.packageName
             }
         }
-        return false
+        val pkg = bestPkg ?: return false
+        val i = packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        launch(i, bestLabel)
+        return true
     }
 
     private fun access(action: Int, msg: String) {
@@ -351,23 +482,25 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         when {
             cmd.contains("اقرا الشاشه") || cmd == "اقرا" -> {
                 if (a == null) speak("فعل التحكم بالشاشة اول")
+                else if (a.currentPackage() == "com.android.systemui")
+                    speak("الستارة مفتوحة، اقفلها بيدك وبعدها قول اقرا الشاشة")
                 else {
                     val texts = a.screenTexts().take(15)
                     speak(if (texts.isEmpty()) "ما شفت كلام في الشاشة" else texts.joinToString("، "))
                 }
             }
             cmd.contains("اضغط مطول") || cmd.contains("اضغط طويل") -> {
-                val target = cmd.substringAfter("على").trim()
+                val target = screenTarget(cmd)
                 if (a == null) speak("فعل التحكم بالشاشة اول")
                 else if (a.clickText(target, true)) speak("تم، ضغطت مطول على $target")
                 else speak("ما لقيت $target في الشاشة")
             }
-            cmd.contains("اضغط على") || cmd.contains("اختر") -> {
-                val target = if (cmd.contains("على")) cmd.substringAfter("على").trim()
-                    else cmd.substringAfter("اختر").trim()
+            cmd.contains("اضغط على") || cmd.contains("اختر") ||
+            (cmd.contains("افتح") && (cmd.contains("كلمه") || cmd.contains("اسم") || cmd.contains("في الشاشه"))) -> {
+                val target = screenTarget(cmd)
                 if (a == null) speak("فعل التحكم بالشاشة اول")
                 else if (a.clickText(target)) speak("تم، ضغطت على $target")
-                else speak("ما لقيت $target في الشاشة، قول اقرا الشاشة")
+                else genericAct(cmd)
             }
             cmd.startsWith("اكتب") -> {
                 val text = cmd.substringAfter("اكتب").trim()
@@ -402,7 +535,11 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                 else { if (!a.scrollNode(false)) a.swipe(false); speak("تم") }
             }
             cmd.contains("اضغط") || cmd.contains("انقر") -> {
-                if (a == null) speak("فعل التحكم بالشاشة اول") else { a.tap(); speak("تم، ضغطت") }
+                val target = screenTarget(cmd)
+                if (a == null) speak("فعل التحكم بالشاشة اول")
+                else if (target.isNotEmpty() && a.clickText(target)) speak("تم، ضغطت على $target")
+                else if (target.isEmpty()) { a.tap(); speak("تم، ضغطت") }
+                else genericAct(cmd)
             }
             cmd.contains("اشعارات") ->
                 access(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, "تم، فتحت الإشعارات")
@@ -469,6 +606,19 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                 else
                     launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))), "البحث")
             }
+            cmd.contains("اتصل") -> {
+                var name = " $cmd "
+                for (w in listOf(" اتصل على ", " اتصل ب ", " اتصل ", " اسم "))
+                    name = name.replace(w, " ")
+                name = name.trim()
+                val num = digitsFromWords(name).filter { it.isDigit() || it == '+' }
+                when {
+                    name.any { it.isLetter() } && callContact(name) -> {}
+                    num.length >= 7 -> launch(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$num")), "الهاتف")
+                    name.isNotEmpty() -> speak("ما لقيت $name في جهات الاتصال، تأكد انك سمحت بجهات الاتصال")
+                    else -> launch(Intent(Intent.ACTION_DIAL), "الهاتف")
+                }
+            }
             cmd.contains("واتس") -> if (!openApp("com.whatsapp", "الواتساب")) speak("ما لقيت الواتساب")
             cmd.contains("تلجرام") || cmd.contains("تيليجرام") -> if (!openApp("org.telegram.messenger", "التلجرام")) speak("ما لقيت التلجرام")
             cmd.contains("يوتيوب") -> if (!openApp("com.google.android.youtube", "اليوتيوب")) speak("ما لقيت اليوتيوب")
@@ -487,11 +637,8 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
             }
             cmd.contains("منبه") ->
                 launch(Intent(AlarmClock.ACTION_SHOW_ALARMS), "المنبه")
-            cmd.contains("اتصال") || cmd.contains("اتصل") || cmd.contains("الهاتف") -> {
-                val num = cmd.filter { it.isDigit() || it == '+' }
-                if (num.length >= 7) launch(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$num")), "الهاتف")
-                else launch(Intent(Intent.ACTION_DIAL), "الهاتف")
-            }
+            cmd.contains("اتصال") || cmd.contains("الهاتف") ->
+                launch(Intent(Intent.ACTION_DIAL), "الهاتف")
             cmd.contains("كاميرا") || cmd.contains("الكاميره") ->
                 launch(Intent(MediaStore.ACTION_IMAGE_CAPTURE), "الكاميرا")
             cmd.contains("ملفات") -> {
@@ -553,10 +700,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                     speak(if (torchOn) "تم، شغلت الكشاف" else "تم، طفيت الكشاف")
                 } catch (e: Exception) { speak("ما قدرت اشغل الكشاف") }
             }
-            cmd.contains("افتح") -> {
-                val name = cmd.substringAfter("افتح").trim()
-                if (name.isEmpty() || !openByName(name)) speak("ما لقيت تطبيق اسمه $name")
-            }
+            cmd.contains("افتح") -> genericAct(cmd)
             cmd.contains("كيف حالك") || cmd.contains("كيفك") || cmd.contains("اخبارك") ->
                 speak("الحمد لله بخير، انت كيف حالك")
             cmd.contains("صباح") -> speak("صباح النور والسرور")
@@ -573,7 +717,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
             cmd.contains("جوعان") -> speak("بالعافية مقدما، ايش ناوي تاكل")
             cmd.contains("احبك") -> speak("وأنا بعد، الله يسعدك")
             cmd.contains("مع السلامه") || cmd.contains("باي") -> speak("مع السلامة، نادني متى ما احتجتني")
-            else -> speak("سمعتك تقول $cmd، علمني ايش ارد عليها وبضيفها")
+            else -> genericAct(cmd)
         }
     }
 
