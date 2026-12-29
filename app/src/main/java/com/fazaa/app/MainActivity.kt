@@ -535,8 +535,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                     val score = when {
                         label == target -> 100
                         label.contains(target) || target.contains(label) -> 80
-                        target.split(" ").count { w -> w.length > 1 && label.contains(w) } * 30
-                    }
+            else -> target.split(" ").count { w -> w.length > 1 && label.contains(w) } * 30                    }
                     if (score > bestScore) { bestScore = score; best = display to number }
                 }
             }
