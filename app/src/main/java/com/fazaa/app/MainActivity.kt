@@ -436,6 +436,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
             ?.map { it.replace(Regex("[0-9]{7,}"), "") } ?: emptyList()
         thread {
             var answer: JSONObject? = null
+            var errMsg: String? = null
             try {
                 val prompt = "انت مساعد صوتي عربي يتحكم بجوال. كلام المستخدم: \"$cmd\". " +
                     "كلمات الشاشة الحالية: ${screen.joinToString(" | ")}. " +
@@ -455,16 +456,19 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                 conn.readTimeout = 20000
                 conn.doOutput = true
                 OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+                val code = conn.responseCode
+                if (code != 200) throw Exception("HTTP $code " +
+                    (conn.errorStream?.bufferedReader()?.readText() ?: ""))
                 val text = conn.inputStream.bufferedReader().readText()
                 val raw = JSONObject(text).getJSONArray("candidates").getJSONObject(0)
                     .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
                 val jsonText = raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)
                 answer = JSONObject(jsonText)
-            } catch (e: Exception) { answer = null }
+            } catch (e: Exception) { answer = null; errMsg = e.message }
             handler.post {
                 speaking = false
                 val ans = answer
-                if (ans == null) { speak("ما قدرت اوصل للذكاء، تأكد من النت والمفتاح"); return@post }
+                if (ans == null) { speak("خطأ " + (errMsg ?: "مجهول")); return@post }
                 val action = ans.optString("action", "speak")
                 val target = ans.optString("target", "")
                 val replyText = ans.optString("reply", "تم")
