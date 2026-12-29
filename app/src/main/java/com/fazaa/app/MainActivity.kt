@@ -450,6 +450,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("x-goog-api-key", key)
+                conn.setRequestProperty("Content-Type", "application/json")
                 conn.connectTimeout = 15000
                 conn.readTimeout = 20000
                 conn.doOutput = true
