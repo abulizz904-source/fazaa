@@ -53,12 +53,12 @@ class MainActivity : Activity() {
         face.background = circle
         layout.addView(face, LinearLayout.LayoutParams(420, 420))
         val text = TextView(this)
-        text.text = "جيكس\nقول: جيكس، وبعدها أمرك"
+        text.text = "كيو\nقول: كيو، وبعدها أمرك"
         text.textSize = 26f
         text.setTextColor(Color.WHITE)
         text.gravity = Gravity.CENTER
         val btn = Button(this)
-        btn.text = "تشغيل جيكس"
+        btn.text = "تشغيل كيو"
         btn.textSize = 22f
         btn.setOnClickListener {
             val perms = mutableListOf(
@@ -76,7 +76,7 @@ class MainActivity : Activity() {
             }
             val i = Intent(this, ListenService::class.java)
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-            text.text = "جيكس يسمعك الآن\nقول: جيكس"
+            text.text = "كيو يسمعك الآن\nقول: كيو"
         }
         val access = Button(this)
         access.text = "تفعيل التحكم بالشاشة"
@@ -86,7 +86,7 @@ class MainActivity : Activity() {
         stop.text = "إيقاف"
         stop.setOnClickListener {
             stopService(Intent(this, ListenService::class.java))
-            text.text = "توقف جيكس"
+            text.text = "توقف كيو"
         }
         layout.addView(text); layout.addView(btn); layout.addView(access); layout.addView(stop)
         setContentView(layout)
@@ -227,7 +227,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
     private var pendingText = ""
     private val handler = Handler(Looper.getMainLooper())
 
-    private val wakeWords = listOf("جيكس", "جكس", "جيكيس", "جيك س", "يا جيكس", "فزعه")
+    private val wakeWords = listOf("يا كيو", "كي يو", "كيوه", "كيو", "فزعه")
 
     private val appAliases = mapOf(
         "واتس" to "com.whatsapp", "تلجرام" to "org.telegram.messenger",
@@ -290,10 +290,10 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         super.onCreate()
         if (Build.VERSION.SDK_INT >= 26) {
             val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(NotificationChannel("fazaa", "جيكس", NotificationManager.IMPORTANCE_LOW))
+            nm.createNotificationChannel(NotificationChannel("fazaa", "كيو", NotificationManager.IMPORTANCE_LOW))
             nm.createNotificationChannel(NotificationChannel("fazaa_open", "فتح التطبيقات", NotificationManager.IMPORTANCE_HIGH))
         }
-        startForeground(1, notif("جيكس يسمعك... قول جيكس"))
+        startForeground(1, notif("كيو يسمعك... قول كيو"))
         muteBeep(true)
         tts = TextToSpeech(this, this)
         sr = if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this))
@@ -305,7 +305,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
 
     private fun notif(msg: String): Notification {
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "fazaa") else Notification.Builder(this)
-        return b.setContentTitle("جيكس").setContentText(msg)
+        return b.setContentTitle("كيو").setContentText(msg)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
     }
 
@@ -318,13 +318,15 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val dir = if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
             am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, dir, 0)
-            am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, dir, 0)
+            if (!mute) {
+                am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, dir, 0)
+                am.adjustStreamVolume(AudioManager.STREAM_RING, dir, 0)
+            }
         } catch (e: Exception) {}
     }
 
     private fun listen() {
         if (speaking) return
-        muteBeep(true)
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
@@ -361,7 +363,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
     private fun speak(msg: String) {
         update(msg); speaking = true
         try { sr?.cancel() } catch (e: Exception) {}
-        tts?.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "jix1")
+        tts?.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "q1")
         handler.postDelayed({ if (speaking) { speaking = false; listen() } }, 12000)
     }
 
@@ -424,18 +426,18 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         }
         if (sleeping) return
         val now = System.currentTimeMillis()
-        val wake = wakeWords.firstOrNull { w ->
-            h.contains(w) || alternatives.any { clean(it).contains(w) }
-        }
+        val wakeInHeard = wakeWords.firstOrNull { h.contains(it) }
+        val wakeInAlt = wakeWords.firstOrNull { w -> alternatives.any { clean(it).contains(w) } }
         when {
-            wake != null -> {
-                val cmd = normalize(h.substringAfter(wake).trim())
+            wakeInHeard != null -> {
+                val cmd = normalize(h.substringAfter(wakeInHeard).trim())
                 if (cmd.length > 1) { awakeUntil = 0; reply(cmd) }
                 else { awakeUntil = now + 15000; speak("تفضل") }
             }
+            wakeInAlt != null -> { awakeUntil = now + 15000; speak("تفضل") }
             pending != null && now < awakeUntil -> reply(normalize(h))
             now < awakeUntil -> { awakeUntil = 0; reply(normalize(h)) }
-            else -> update("جيكس يسمعك... قول جيكس")
+            else -> update("كيو يسمعك... قول كيو")
         }
     }
 
@@ -447,7 +449,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val b = if (Build.VERSION.SDK_INT >= 26)
                 Notification.Builder(this, "fazaa_open") else Notification.Builder(this)
-            val n = b.setContentTitle("جيكس").setContentText("فتحت $name")
+            val n = b.setContentTitle("كيو").setContentText("فتحت $name")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setFullScreenIntent(pi, true).setAutoCancel(true).build()
             getSystemService(NotificationManager::class.java).notify(2, n)
@@ -535,7 +537,8 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                     val score = when {
                         label == target -> 100
                         label.contains(target) || target.contains(label) -> 80
-            else -> target.split(" ").count { w -> w.length > 1 && label.contains(w) } * 30                    }
+                        else -> target.split(" ").count { w -> w.length > 1 && label.contains(w) } * 30
+                    }
                     if (score > bestScore) { bestScore = score; best = display to number }
                 }
             }
@@ -603,7 +606,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                     .substringAfter("ارسل رساله").trim()
                 who = who.removePrefix("ل").trim()
                 val c = if (who.isEmpty()) null else findContact(who)
-                if (c == null) speak("لمن ارسل؟ ما لقيت الاسم، قول جيكس ارسل رسالة لفلان")
+                if (c == null) speak("لمن ارسل؟ ما لقيت الاسم، قول كيو ارسل رسالة لفلان")
                 else {
                     pending = "message_text"; pendingName = c.first; pendingNumber = c.second
                     awakeUntil = System.currentTimeMillis() + 30000
@@ -790,7 +793,11 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                 launch(i, "الرئيسية")
             }
             cmd.contains("اعلى صوت") || cmd.contains("اقصى صوت") || cmd.contains("الصوت كامل") -> {
+                muteBeep(false)
+                am.ringerMode = AudioManager.RINGER_MODE_NORMAL
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), AudioManager.FLAG_SHOW_UI)
+                am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, am.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION), 0)
+                am.setStreamVolume(AudioManager.STREAM_RING, am.getStreamMaxVolume(AudioManager.STREAM_RING), 0)
                 speak("تم، الصوت على الاخر")
             }
             cmd.contains("كتم الصوت") || cmd.contains("اسكت الصوت") -> {
@@ -798,7 +805,11 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
                 speak("تم، كتمت الصوت")
             }
             cmd.contains("ارفع الصوت") || cmd.contains("علي الصوت") -> {
+                muteBeep(false)
+                am.ringerMode = AudioManager.RINGER_MODE_NORMAL
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_RAISE, 0)
+                am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_RAISE, 0)
                 speak("تم، رفعت الصوت")
             }
             cmd.contains("اخفض الصوت") || cmd.contains("نقص الصوت") || cmd.contains("وطي الصوت") -> {
@@ -837,7 +848,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
             cmd.contains("شكرا") -> speak("العفو، تحت أمرك")
             cmd.contains("السلام") || cmd.contains("سلام") -> speak("وعليكم السلام، هلا فيك")
             cmd.contains("هلا") || cmd.contains("مرحبا") -> speak("هلا وغلا، تفضل")
-            cmd.contains("اسمك") || cmd.contains("من انت") -> speak("أنا جيكس، تحت أمرك")
+            cmd.contains("اسمك") || cmd.contains("من انت") -> speak("أنا كيو، تحت أمرك")
             cmd.contains("ايش تقدر") || cmd.contains("وش تقدر") ->
                 speak("اقدر افتح اي تطبيق وادخل داخله، اتصل على اي اسم، ارسل رسايل باملائك، اقرا الشاشة واضغط اي كلمة فيها بالعربي او الانجليزي، واسحب وارجع واكتب")
             else -> {
